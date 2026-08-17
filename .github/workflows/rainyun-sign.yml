@@ -1,6 +1,5 @@
 name: Rainyun 自动签到
 
-
 on:
   schedule:
     - cron: '32 2 * * *'  # UTC+8 12点执行
