@@ -1,14 +1,14 @@
 # Rainyun-Qiandao-V2 (Selenium)
 
-![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/scfcn/Rainyun-Qiandao/rainyun-sign.yml?style=flat-square)
+![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/chizw/Rainyun-Qiandao/rainyun-sign.yml?style=flat-square)
 ![Python Version](https://img.shields.io/badge/python-3.9+-blue.svg?style=flat-square)
 ![License](https://img.shields.io/badge/license-GPL%20v3.0-green.svg?style=flat-square)
-![GitHub Stars](https://img.shields.io/github/stars/scfcn/Rainyun-Qiandao?style=flat-square)
-![GitHub Forks](https://img.shields.io/github/forks/scfcn/Rainyun-Qiandao?style=flat-square)
+![GitHub Stars](https://img.shields.io/github/stars/chizw/Rainyun-Qiandao?style=flat-square)
+![GitHub Forks](https://img.shields.io/github/stars/chizw/Rainyun-Qiandao?style=flat-square)
 
 ## Star 历史
 
-[![Star History Chart](https://api.star-history.com/svg?repos=scfcn/Rainyun-Qiandao&type=Date)](https://star-history.com/#scfcn/Rainyun-Qiandao&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=chizw/Rainyun-Qiandao&type=Date)](https://star-history.com/#chizw/Rainyun-Qiandao&Date)
 
 ## 项目概述
 
@@ -16,18 +16,33 @@ Rainyun-Qiandao-V2 是一个基于 Selenium 和 ICR（Image Captcha Recognition�
 
 ## 功能特性
 
-![Features](https://img.shields.io/badge/features-11+-orange.svg?style=flat-square)
+![Features](https://img.shields.io/badge/features-18+-orange.svg?style=flat-square)
 
+### 核心功能
 - ✅ 自动完成雨云账户登录
 - ✅ 使用 ICR 模块进行验证码自动识别（旋转分析+模板匹配）
 - ✅ 支持自定义随机延时（5-20秒），避免被系统识别为自动化脚本
 - ✅ 支持在本地环境和 GitHub Actions 中运行
 - ✅ 集成 webdriver-manager 自动匹配 ChromeDriver
 - ✅ 详细的日志记录，便于排查问题
+
+### 多账户支持
 - ✅ 支持多账户签到，每个账户独立运行，互不干扰
+- ✅ 支持并发处理，可配置最大并发线程数
+- ✅ 批量重试机制，等待所有账户完成后统一重试失败账户
+- ✅ 账户处理间隔 5-15 秒随机延时
+
+### 浏览器指纹
+- ✅ 随机浏览器指纹（User-Agent、分辨率、语言、时区）
+- ✅ 每个账户使用独立的随机指纹
+
+### Cookie 缓存
+- ✅ Cookie 缓存功能，支持免密登录
+- ✅ GitHub Actions 缓存支持，持久化 Cookie
+
+### 通知推送
 - ✅ 支持统一通知，汇总所有账户签到结果
 - ✅ 支持7种通知推送方式（Push+、SMTP、Bark、钉钉、飞书、Telegram、Server酱）
-- ✅ 支持自动更新功能，检测到新版本或版本过低时自动同步
 
 ## 技术栈
 
@@ -48,13 +63,13 @@ Rainyun-Qiandao-V2 是一个基于 Selenium 和 ICR（Image Captcha Recognition�
 
 ![Requirements](https://img.shields.io/badge/requirements-Python%203.9%2B%20Chrome-blue.svg?style=flat-square)
 
-- Python 3.9 或更高版本
+- Python 3.9 或更高版本（**GitHub Actions 已改用 3.15**：新版 runner 镜像为 Ubuntu 26.04，官方不再提供 Python 3.9 的构建，本地建议 3.12 及以上）
 - Google Chrome 浏览器
 
 ### 2. 克隆项目
 
 ```bash
-git clone https://github.com/scfcn/Rainyun-Qiandao.git
+git clone https://github.com/chizw/Rainyun-Qiandao.git
 cd Rainyun-Qiandao
 ```
 
@@ -119,8 +134,9 @@ python rainyun.py
 RAINYUN_USER=your_username
 RAINYUN_PASS=your_password
 DEBUG=false
-HEADLESS=false
-AUTO_UPDATE=true
+LINUX_MODE=false
+MAX_WORKERS=2
+MAX_RETRIES=2
 ```
 
 多账户配置：
@@ -133,8 +149,9 @@ RAINYUN_PASS=pass1
 pass2
 pass3
 DEBUG=false
-HEADLESS=false
-AUTO_UPDATE=true
+LINUX_MODE=false
+MAX_WORKERS=2
+MAX_RETRIES=2
 ```
 
 ### 使用 GitHub Actions 自动签到
@@ -169,88 +186,102 @@ AUTO_UPDATE=true
 | TG_USER_ID | Telegram用户ID | Telegram |
 | PUSH_KEY | Server酱密钥 | Server酱 |
 
-5. 工作流将每天 UTC 4 点（UTC+8 12点）自动运行，也可以手动触发
+5. 工作流将每天北京时间 07:30（UTC 23:30）自动运行，也可以手动触发（手动触发默认不推送通知，可在触发时勾选开启）
 
 ## 配置说明
 
 ### 环境变量
 
+> 表中「默认值」为代码内置默认值；GitHub Actions 工作流会在 `rainyun-sign.yml` 中覆盖部分值。
+
 | 变量名 | 说明 | 默认值 | 必需 |
 |--------|------|--------|------|
 | RAINYUN_USER | 雨云用户名（支持多行，每行一个用户名） | - | ✅ |
 | RAINYUN_PASS | 雨云密码（支持多行，每行一个密码，需与用户名数量匹配） | - | ✅ |
-| HEADLESS | 是否以无头模式运行（true/false） | false | ❌ |
+| MAX_WORKERS | 最大并发线程数 | 3 | ❌ |
+| MAX_RETRIES | 失败账号的最大重试轮数（总尝试次数 = 该值 + 1） | 2 | ❌ |
+| CHECKIN_RETRY_WAIT | 每轮重试前的等待秒数 | 60 | ❌ |
+| MAX_DELAY | 账号错峰启动的随机延时上限（秒，实际在 5 ~ 该值之间随机） | 15 | ❌ |
+| TIMEOUT | 元素等待超时（**毫秒**） | 15000 | ❌ |
+| CHROMEDRIVER_PATH | 指定 ChromeDriver 可执行文件路径；留空则依次尝试 `/usr/local/bin/chromedriver`、`/usr/bin/chromedriver`，都不存在时由 Selenium Manager 自动管理 | - | ❌ |
+| LINUX_MODE | 是否以无头模式运行（true/false） | true | ❌ |
 | DEBUG | 是否启用调试模式（true/false） | false | ❌ |
-| AUTO_UPDATE | 是否启用自动更新（true/false） | true | ❌ |
-| GITHUB_ACTIONS | 在 GitHub Actions 环境中自动设置为 true，用于强制无头模式 | false | ❌ |
+| NOTIFY_ONLY_FAILURE | 仅在有失败账号时推送通知（true/false） | false | ❌ |
+| NOTIFY_ENABLED | 是否推送通知（设为 `false` 可静默运行，主要供手动调试使用） | true | ❌ |
+| CHECKIN_MAX_RETRIES | `MAX_RETRIES` 的旧名称，仅在未设置 `MAX_RETRIES` 时生效 | 2 | ❌ |
 
 ### 关键设置
 
-- 随机延时设置为 5-20 秒，可在代码中调整
-- 超时时间设置为 15 秒，可在代码中修改
-- 验证码识别使用 ICR 模块，支持旋转分析和模板匹配
+- 账号错峰启动：随机延时 5 ~ `MAX_DELAY` 秒（默认 5-15 秒）
+- 元素等待超时：`TIMEOUT` 默认 15000 毫秒（即 15 秒）
+- 页面加载超时：60 秒（避免页面挂起时长时间阻塞）
+- 验证码识别使用 ICR 模块，支持旋转分析和模板匹配；验证码最多尝试 5 次
+- 验证码图片全程内存传递，不写入共享文件，多账号并发互不影响
 
-## 自动更新功能
+### 通知机制
 
-脚本支持自动更新功能，可以检测到新版本或版本过低时自动同步到最新版本。
+为保证「失败一定有通知」且「每轮最多一条」，脚本内通知与工作流兜底通知互斥：
 
-### 更新触发条件
+| 场景 | 工作流状态 | 通知来源 |
+|------|-----------|---------|
+| 签到正常结束（无论账号成败） | success | 脚本内汇总通知 |
+| 全部账号失败 | failure | 脚本内汇总通知（已通知，工作流不再补发） |
+| 环境失败（Python/依赖/Chrome 安装）或脚本崩溃 | failure | 工作流兜底通知（纯 curl，不依赖 Python） |
+| 签到成功但通知渠道全部失败 | failure | 工作流兜底通知 |
 
-- 发现新版本（`LATEST_VERSION > ver`）
-- 版本过低（`ver < MIN_VERSION`）
+- 通知内容包含运行时间（北京时间）、触发方式（定时任务/手动触发）、运行日志链接
+- 手动触发工作流时，`notify` 输入默认关闭推送，避免调试干扰每日通知
+- 兜底通知仅在脚本未能成功发出通知时发送；脚本会写入 `.notify_sent` 标记供工作流判断
 
-### 更新方式
+## Cookie 缓存功能
 
-1. **优先使用 Git 同步**（如果系统已安装 Git）
-   - 执行 `git fetch --all` 获取最新代码
-   - 执行 `git reset --hard origin/main` 强制同步到最新版本
+### 本地缓存
 
-2. **Git 失败时回退到直接下载**
-   - 从 GitHub 下载最新版本的 `rainyun.py` 文件
-   - 覆盖当前文件
+- Cookie 保存在 `cookies/` 目录
+- 每个账户使用独立的 Cookie 文件（基于用户名哈希）
+- 支持 7 天免登录
 
-3. **下载失败时提示手动更新**
-   - 显示更新地址，引导用户手动更新
+### GitHub Actions 缓存
 
-### 配置方式
+- 使用 `actions/cache` 持久化 Cookie
+- 缓存键基于用户名生成
+- 每次运行自动恢复和保存 Cookie
 
-通过环境变量 `AUTO_UPDATE` 控制：
+## 并发与重试机制
+
+### 并发处理
+
+```
+开始并发处理 N 个账户...
+    ↓
+[Worker-1] 处理账户 1
+[Worker-2] 处理账户 2  (并发执行)
+    ↓
+收集失败账户
+    ↓
+等待 5-15 秒
+    ↓
+第 1 轮重试失败账户
+    ↓
+...
+```
+
+### 重试策略
+
+- 等待所有账户完成后统一重试失败账户
+- 每轮重试前等待 `CHECKIN_RETRY_WAIT` 秒（默认 60 秒）
+- 重试轮数由 `MAX_RETRIES` 控制（默认 2，即最多 3 次尝试）
+
+## 测试
+
+项目包含基础回归测试（标准库 `unittest`，不引入额外依赖，**不访问真实网络、不触发真实签到或推送**）：
 
 ```bash
-# 启用自动更新（默认）
-export AUTO_UPDATE=true
-
-# 禁用自动更新
-export AUTO_UPDATE=false
+# 在项目根目录执行
+python -m unittest discover -s tests -v
 ```
 
-或在 `.env` 文件中配置：
-
-```env
-AUTO_UPDATE=true
-```
-
-### 更新流程
-
-```
-🔄 开始自动更新到 v2.4...
-📥 正在使用 git 同步最新版本...
-✅ 更新完成！已同步到 v2.4
-📝 请重新运行脚本以使用新版本
-```
-
-### 远程配置
-
-脚本会从远程配置文件获取版本信息和更新地址：
-
-```json
-{
-  "enabled": true,
-  "min_version": "2.2",
-  "latest_version": "2.4",
-  "update_url": "https://github.com/scfcn/Rainyun-Qiandao"
-}
-```
+覆盖范围：账号解析与配置校验、签到按钮定位（mock driver）、通知链路返回值、一言服务超时与失败处理、图像加载失败检测、验证码并发安全回归、selenium 模块卸载后的类身份一致性。
 
 ## 常见问题
 
@@ -284,19 +315,56 @@ pip install --upgrade pip setuptools wheel
 pip install -r requirements.txt
 ```
 
+### 5. GitHub Actions 中 Chrome 初始化失败
+
+- 确保 Chrome 和 ChromeDriver 版本匹配
+- 检查 GitHub Actions 日志中的错误信息
+- 项目已优化 Chrome 选项配置，支持 headless 模式
+
+### 6. 多账户并发时出现端口冲突
+
+项目已实现线程锁机制，确保 Chrome 实例按顺序初始化，避免端口冲突。
+
 ## GitHub Actions 优化
 
 项目已集成 GitHub Actions 缓存功能，以加快每次运行的速度，主要缓存：
 
 - Python 依赖
 - Chrome 浏览器
+- Cookie 缓存
 
 ## 版本历史
 
+### v2.6 (2026-12-06)
+
+- 🐛 修复签到完全失效：runner 镜像升级为 Ubuntu 26.04 后不再提供 Python 3.9 构建；改用 Python 3.15
+- 🐛 修复雨云页面改版后签到按钮定位失效（`no such element`）：改为按可见文本多策略定位，并保留旧路径兜底
+- 🐛 修复失败时可能收不到通知：通知渠道线程异常不再被静默吞掉，通知失败会如实上报并触发工作流兜底通知
+- 🐛 修复多账号并发时验证码图片互相覆盖/删除：验证码图片改为内存传递
+- 🐛 修复并发期间卸载 selenium 模块导致的重复导入，模块导入加锁
+- 🐛 修复验证码处理无上限递归导致运行时长耗尽
+- 🐛 修复账号未配置时使用占位凭据登录、重复用户名结果互相覆盖、Cookie 缓存失败时丢失全部缓存
+- 🐛 修复 `MAX_RETRIES`、`CHROMEDRIVER_PATH` 配置此前未被代码读取
+- 🔒 弱哈希 MD5 改为 SHA-256
+- 🔒 日志中短用户名不再完整暴露
+- ✨ 通知内容补充运行时间、触发方式与运行日志链接；手动触发默认不推送
+- ✨ 工作流增加运行超时（30 分钟）与并发限制
+
+### v2.5 (2026-02-23)
+
+- ✨ 新增随机浏览器指纹功能
+- ✨ 新增 Cookie 缓存功能，支持免密登录
+- ✨ 新增并发处理支持，可配置最大线程数
+- ✨ 新增批量重试机制，等待所有账户完成后统一重试
+- ✨ 新增页面加载超时处理和重试机制
+- 🐛 修复 GitHub Actions 中 Chrome 初始化失败问题
+- 🐛 修复多账户并发时的端口冲突问题
+- 🐛 修复登录流程检测问题
+- 📝 更新 GitHub Actions 工作流配置
+
 ### v2.4 (2026-02-12)
 
-- ✨ 新增自动更新功能，支持 Git 同步和直接下载
-- ✨ 支持版本过低时自动更新
+- ✨ 新增云端版本配置
 
 ### v2.3 (2026-02-11)
 
@@ -330,15 +398,19 @@ pip install -r requirements.txt
 - 使用本工具应遵守雨云官方的用户协议和相关规定
 - 作者不对因使用本工具可能产生的任何后果负责
 
-## 鸣谢
+## 工具依赖
 
-- [SerendipityR-2022](https://github.com/SerendipityR-2022) - 项目初始版本
 - [Selenium](https://www.selenium.dev/) - 自动化测试工具
 - [webdriver-manager](https://github.com/SergeyPirogov/webdriver_manager) - ChromeDriver 自动管理工具
 - [OpenCV](https://opencv.org/) - 开源计算机视觉库
 
+## 鸣谢
+
+- [SerendipityR-2022](https://github.com/SerendipityR-2022) - 项目初始版本
+- [LeapYa](https://github.com/LeapYa/Rainyun-Qiandao) - 多账号并发签到、浏览器指纹随机化注入、Cookie 持久化与失效检测、Docker ChromeDriver 适配逻辑
+
 ---
 
-![GitHub last commit](https://img.shields.io/github/last-commit/scfcn/Rainyun-Qiandao?style=flat-square)
-![GitHub issues](https://img.shields.io/github/issues/scfcn/Rainyun-Qiandao?style=flat-square)
-![GitHub closed issues](https://img.shields.io/github/issues-closed/scfcn/Rainyun-Qiandao?style=flat-square)
+![GitHub last commit](https://img.shields.io/github/last-commit/chizw/Rainyun-Qiandao?style=flat-square)
+![GitHub issues](https://img.shields.io/github/issues/chizw/Rainyun-Qiandao?style=flat-square)
+![GitHub closed issues](https://img.shields.io/github/issues-closed/chizw/Rainyun-Qiandao?style=flat-square)
