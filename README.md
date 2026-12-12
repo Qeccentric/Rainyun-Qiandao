@@ -20,11 +20,16 @@ Rainyun-Qiandao-V2 是一个基于 Selenium 和 ICR（Image Captcha Recognition�
 
 ### 核心功能
 - ✅ 自动完成雨云账户登录
-- ✅ 使用 ICR 模块进行验证码自动识别（旋转分析+模板匹配）
-- ✅ 支持自定义随机延时（5-20秒），避免被系统识别为自动化脚本
-- ✅ 支持在本地环境和 GitHub Actions 中运行
-- ✅ 集成 webdriver-manager 自动匹配 ChromeDriver
+- ✅ 适配 2026-11 新版签到流程：点「每日签到」→ 弹窗选「500 积分」→ 完成 Cap 验证
+- ✅ 验证码自动识别（ICR 旋转分析+模板匹配），并处理延迟弹出的验证码
+- ✅ 支持在本地环境和 GitHub Actions 中运行（CI 使用 Xvfb 有头模式，Cap 验证必需）
+- ✅ ChromeDriver 自动匹配（优先使用系统路径，缺失时由 Selenium Manager 接管）
 - ✅ 详细的日志记录，便于排查问题
+
+### 定时可靠性
+- ✅ 定时任务配合仓库保活，避免 60 天不活跃被 GitHub 禁用
+- ✅ 当日签到成功后，重复触发会自动跳过，不再重复打开浏览器与登录
+- ✅ 启动前探测雨云可达性，海外 IP 被拦截时给出明确结论
 
 ### 多账户支持
 - ✅ 支持多账户签到，每个账户独立运行，互不干扰
@@ -33,8 +38,8 @@ Rainyun-Qiandao-V2 是一个基于 Selenium 和 ICR（Image Captcha Recognition�
 - ✅ 账户处理间隔 5-15 秒随机延时
 
 ### 浏览器指纹
-- ✅ 随机浏览器指纹（User-Agent、分辨率、语言、时区）
-- ✅ 每个账户使用独立的随机指纹
+- ✅ 随机浏览器指纹（WebGL 厂商/渲染器、语言、Canvas 噪点），每个账户独立
+- ⚠️ 默认由 `CLEAN_BROWSER=true` 关闭：Cap 验证会把指纹篡改识别为自动化，需保持干净环境；仅在设为 `false` 时启用
 
 ### Cookie 缓存
 - ✅ Cookie 缓存功能，支持免密登录
@@ -42,7 +47,7 @@ Rainyun-Qiandao-V2 是一个基于 Selenium 和 ICR（Image Captcha Recognition�
 
 ### 通知推送
 - ✅ 支持统一通知，汇总所有账户签到结果
-- ✅ 支持7种通知推送方式（Push+、SMTP、Bark、钉钉、飞书、Telegram、Server酱）
+- ✅ 支持多种通知推送方式（脚本内置 21 种渠道，下表列出常用的 7 种）
 
 ## 技术栈
 
@@ -82,11 +87,11 @@ pip install -r requirements.txt
 
 ### 4. 配置 ChromeDriver
 
-本项目已集成自动匹配 ChromeDriver 的功能，无需手动下载和配置。工具将按以下顺序尝试：
+本项目无需手动下载配置 ChromeDriver，按以下顺序选择：
 
-1. 使用 webdriver-manager 自动安装匹配的 ChromeDriver
-2. 使用系统路径中的 ChromeDriver
-3. 尝试常见的备用路径
+1. `CHROMEDRIVER_PATH` 指定的路径
+2. `/usr/local/bin/chromedriver`、`/usr/bin/chromedriver`
+3. 以上都不存在时，由 Selenium 4 内置的 Selenium Manager 自动匹配版本
 
 ## 使用方法
 
@@ -186,7 +191,7 @@ MAX_RETRIES=2
 | TG_USER_ID | Telegram用户ID | Telegram |
 | PUSH_KEY | Server酱密钥 | Server酱 |
 
-5. 工作流将每天北京时间 07:30（UTC 23:30）自动运行，也可以手动触发（手动触发默认不推送通知，可在触发时勾选开启）
+5. 工作流每天北京时间 00:40（UTC 16:40）自动运行，也可以手动触发（手动触发默认不推送通知，可在触发时勾选开启）。GitHub 对低活跃仓库的定时任务可能延迟数小时，延迟后仍落在同一自然日，不影响当日签到；若计划点被整次丢弃，可由手动触发补跑
 
 ## 配置说明
 
@@ -198,16 +203,20 @@ MAX_RETRIES=2
 |--------|------|--------|------|
 | RAINYUN_USER | 雨云用户名（支持多行，每行一个用户名） | - | ✅ |
 | RAINYUN_PASS | 雨云密码（支持多行，每行一个密码，需与用户名数量匹配） | - | ✅ |
-| MAX_WORKERS | 最大并发线程数 | 3 | ❌ |
+| MAX_WORKERS | 最大并发线程数（上限 4，避免同时启动过多 Chrome 耗尽内存） | 2 | ❌ |
 | MAX_RETRIES | 失败账号的最大重试轮数（总尝试次数 = 该值 + 1） | 2 | ❌ |
 | CHECKIN_RETRY_WAIT | 每轮重试前的等待秒数 | 60 | ❌ |
-| MAX_DELAY | 账号错峰启动的随机延时上限（秒，实际在 5 ~ 该值之间随机） | 15 | ❌ |
+| CHECKIN_ACCOUNT_INDEX | 仅执行第 N 个账号（1 起，0 或留空 = 全部）。用于在部分账号未就绪时先验证单个账号；该模式**不写入全局签到状态**，不会导致其余账号当天被跳过 | 0 | ❌ |
+| MAX_DELAY | 账号错峰启动的随机延时上限（秒，实际在 5 与该值之间随机；该值小于 5 时下界同取该值） | 15 | ❌ |
 | TIMEOUT | 元素等待超时（**毫秒**） | 15000 | ❌ |
 | CHROMEDRIVER_PATH | 指定 ChromeDriver 可执行文件路径；留空则依次尝试 `/usr/local/bin/chromedriver`、`/usr/bin/chromedriver`，都不存在时由 Selenium Manager 自动管理 | - | ❌ |
-| LINUX_MODE | 是否以无头模式运行（true/false） | true | ❌ |
+| LINUX_MODE | 是否为 Linux 环境（默认按实际平台自动判断，一般无需设置）。是否无头由 `HEADLESS` 与 `DISPLAY` 决定 | 自动 | ❌ |
+| HEADLESS | 是否使用无头浏览器（true/false）。CI 需设为 `false`，Cap 验证依赖有头模式 | false | ❌ |
+| CLEAN_BROWSER | 干净浏览器模式：跳过 stealth/指纹注入并清理 `cdc_` 标记（true/false）。Cap 验证必需，关闭会导致签到停在验证环节 | true | ❌ |
 | DEBUG | 是否启用调试模式（true/false） | false | ❌ |
 | NOTIFY_ONLY_FAILURE | 仅在有失败账号时推送通知（true/false） | false | ❌ |
 | NOTIFY_ENABLED | 是否推送通知（设为 `false` 可静默运行，主要供手动调试使用） | true | ❌ |
+| HITOKOTO | 是否在通知末尾附加随机一言（true/false）。关闭可省去一次外部请求 | true | ❌ |
 | CHECKIN_MAX_RETRIES | `MAX_RETRIES` 的旧名称，仅在未设置 `MAX_RETRIES` 时生效 | 2 | ❌ |
 
 ### 关键设置
@@ -217,6 +226,9 @@ MAX_RETRIES=2
 - 页面加载超时：60 秒（避免页面挂起时长时间阻塞）
 - 验证码识别使用 ICR 模块，支持旋转分析和模板匹配；验证码最多尝试 5 次
 - 验证码图片全程内存传递，不写入共享文件，多账号并发互不影响
+- Cap 验证：需 Xvfb 有头模式并保持干净浏览器（`CLEAN_BROWSER=true`），否则 PoW 无法完成、签到会停在验证环节
+- Cap 验证的四个前提：① 窗口尺寸必须小于虚拟屏幕（干净模式用 1260×900，屏幕为 1280×1024）；② 不注入伪造 UA；③ 禁用后台定时器节流；④ 点击验证按钮前产生真实鼠标轨迹（落点取页面中下部，避开顶部导航栏）
+- Cap 领取确认窗口 120 秒（实测 13~35 秒完成，约 3.5 倍余量）；工作流 `timeout-minutes: 45`
 
 ### 通知机制
 
@@ -232,6 +244,7 @@ MAX_RETRIES=2
 - 通知内容包含运行时间（北京时间）、触发方式（定时任务/手动触发）、运行日志链接
 - 手动触发工作流时，`notify` 输入默认关闭推送，避免调试干扰每日通知
 - 兜底通知仅在脚本未能成功发出通知时发送；脚本会写入 `.notify_sent` 标记供工作流判断
+- **兜底通知只支持 Server 酱、Bark、飞书三种渠道**（环境失败时 Python 尚未就绪，只能用纯 curl）。若只配置了 SMTP、钉钉、Telegram 等渠道，**脚本本身能正常通知，但「Python/依赖/Chrome 安装失败」这类早期错误收不到告警**——建议至少额外配置 `PUSH_KEY`
 
 ## Cookie 缓存功能
 
@@ -239,7 +252,7 @@ MAX_RETRIES=2
 
 - Cookie 保存在 `cookies/` 目录
 - 每个账户使用独立的 Cookie 文件（基于用户名哈希）
-- 支持 7 天免登录
+- 有效期由雨云服务端决定；失效时自动回退到账号密码登录
 
 ### GitHub Actions 缓存
 
@@ -281,7 +294,7 @@ MAX_RETRIES=2
 python -m unittest discover -s tests -v
 ```
 
-覆盖范围：账号解析与配置校验、签到按钮定位（mock driver）、通知链路返回值、一言服务超时与失败处理、图像加载失败检测、验证码并发安全回归、selenium 模块卸载后的类身份一致性。
+共 93 项，覆盖：账号解析与配置校验、签到按钮分类、奖励档位匹配、`run_checkin` 关键分支（入口未定位/需绑定/已完成）、Server 酱渠道（URL 构造/业务失败/非 JSON 响应/配置缺失）、通知链路三态返回值、异常日志脱敏、Cookie 原子写入、页面诊断脱敏、Cap 触发超时保护、单账号模式不写全局状态、数值配置下界、验证码并发安全等。
 
 ## 常见问题
 
@@ -297,7 +310,7 @@ python -m unittest discover -s tests -v
 
 ### 3. 验证码识别失败
 
-ICR 模块使用旋转分析和模板匹配算法，识别率较高。脚本会自动重试，多次尝试后通常能成功通过验证。
+ICR 模块使用旋转分析和模板匹配算法，识别率较高，脚本会自动重试。若卡在 Cap 验证（点击后无反应、按钮不变「已完成」），常见原因有四类：① 没有 DISPLAY（需 `xvfb-run` 以有头模式运行）；② 开启了 stealth/指纹注入；③ 窗口尺寸超出虚拟屏幕；④ 点击验证按钮前没有真实鼠标轨迹。前两项由 `HEADLESS` / `CLEAN_BROWSER` 控制，后两项为默认已配置。
 
 ### 4. 依赖安装失败
 
@@ -319,11 +332,11 @@ pip install -r requirements.txt
 
 - 确保 Chrome 和 ChromeDriver 版本匹配
 - 检查 GitHub Actions 日志中的错误信息
-- 项目已优化 Chrome 选项配置，支持 headless 模式
+- CI 需用 `xvfb-run` 以有头模式运行：无头模式下 Cap 验证无法完成，签到会停在验证环节
 
 ### 6. 多账户并发时出现端口冲突
 
-项目已实现线程锁机制，确保 Chrome 实例按顺序初始化，避免端口冲突。
+各线程独立启动自己的 Chrome 实例，由 ChromeDriver 负责端口分配；脚本仅在初始化 Selenium 模块时加锁，避免并发重复导入导致状态不一致。
 
 ## GitHub Actions 优化
 
@@ -335,20 +348,24 @@ pip install -r requirements.txt
 
 ## 版本历史
 
-### v2.6 (2026-12-06)
+### v2.7 (2026-12-12)
 
-- 🐛 修复签到完全失效：runner 镜像升级为 Ubuntu 26.04 后不再提供 Python 3.9 构建；改用 Python 3.15
-- 🐛 修复雨云页面改版后签到按钮定位失效（`no such element`）：改为按可见文本多策略定位，并保留旧路径兜底
-- 🐛 修复失败时可能收不到通知：通知渠道线程异常不再被静默吞掉，通知失败会如实上报并触发工作流兜底通知
-- 🐛 修复多账号并发时验证码图片互相覆盖/删除：验证码图片改为内存传递
-- 🐛 修复并发期间卸载 selenium 模块导致的重复导入，模块导入加锁
-- 🐛 修复验证码处理无上限递归导致运行时长耗尽
-- 🐛 修复账号未配置时使用占位凭据登录、重复用户名结果互相覆盖、Cookie 缓存失败时丢失全部缓存
-- 🐛 修复 `MAX_RETRIES`、`CHROMEDRIVER_PATH` 配置此前未被代码读取
-- 🔒 弱哈希 MD5 改为 SHA-256
-- 🔒 日志中短用户名不再完整暴露
-- ✨ 通知内容补充运行时间、触发方式与运行日志链接；手动触发默认不推送
-- ✨ 工作流增加运行超时（30 分钟）与并发限制
+- 🐛 修复 Cap 人机验证无法通过：窗口超出虚拟屏幕、伪造 UA、无鼠标轨迹，都会导致验证看似通过但领取被拒
+- 🐛 修复签到结果误判：已领取被判为失败、奖励档位可能误选成抽奖券
+- 🐛 修复需绑定账号反复重试空耗时长，以及验证按钮未出现时丢失诊断信息
+- 🐛 修复通知明细漏掉异常账号、Server 酱失败原因不可读
+- ✨ 定时调整为每天北京时间 00:40 单时段，并新增仓库保活避免 60 天不活跃被禁用
+- ✨ 新增 `CHECKIN_ACCOUNT_INDEX`，可只执行指定账号做单账号验证
+- 🔧 兜底通知扩展为 Server 酱 / Bark / 飞书；Cookie 与临时文件不再依赖启动目录
+
+### v2.6 (2026-12-07)
+
+- 🐛 修复签到实际未生效：雨云改版后签到入口与流程变更，原实现点到其他任务的同名按钮，积分长期不增加却显示成功；现适配新流程，并改为按「已领取」状态校验
+- 🐛 修复定时任务在 Ubuntu 26.04 runner 上全部失败（Python 3.9 不再提供构建）
+- ✨ 定时改为三个时段互为补跑，规避 GitHub 定时任务延迟数小时乃至整次跳过；当日已签到后其余时段自动跳过
+- ✨ 异常可定位：区分密码错误与登录超时；海外 IP 被拦截时直接给出结论
+- 🔒 通知失败不再静默，日志中用户名脱敏，弱哈希改用 SHA-256
+- ✨ 工作流增加单元测试门禁，测试不通过不执行签到
 
 ### v2.5 (2026-02-23)
 
@@ -401,7 +418,6 @@ pip install -r requirements.txt
 ## 工具依赖
 
 - [Selenium](https://www.selenium.dev/) - 自动化测试工具
-- [webdriver-manager](https://github.com/SergeyPirogov/webdriver_manager) - ChromeDriver 自动管理工具
 - [OpenCV](https://opencv.org/) - 开源计算机视觉库
 
 ## 鸣谢
