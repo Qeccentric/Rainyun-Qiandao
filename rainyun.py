@@ -452,6 +452,160 @@ def find_earn_element(driver):
             continue
     return None
 
+def find_daily_checkin_card(driver):
+    """定位「每日签到」任务卡片（雨云 2026-12 改版后的真实签到入口）。
+
+    改版后的结构（前端 chunk 7694 实测）：
+        <button class="card-header daily-check-in-task" aria-haspopup="dialog">
+          <span class="h4">每日签到 <span class="badge">去签到 / 需绑定 / 已完成</span></span>
+        </button>
+    点击该卡片打开「每日签到」弹窗，弹窗里必须二选一（500 积分 / 抽奖券×1）
+    并提交，才会真正调用 POST /user/reward/tasks（且必须过腾讯验证码）。
+
+    旧实现按「领取奖励 / 签到」文本找 a 标签，命中的是其他任务卡片上的链接
+    （例如「关注雨云抖音号」），点击不会触发任何签到动作——2026-12-12 实测
+    点击后按钮文案与积分均无变化，却仍被记为成功。
+    """
+    from selenium.webdriver.common.by import By
+    log = logging.getLogger(__name__)
+    candidates = [
+        (By.CSS_SELECTOR, "button.daily-check-in-task"),
+        (By.XPATH, "//button[contains(@class,'daily-check-in-task')]"),
+        (By.XPATH, "//button[.//span[contains(normalize-space(.), '每日签到')]]"),
+        (By.XPATH, "//button[contains(normalize-space(.), '每日签到')]"),
+    ]
+    for by, selector in candidates:
+        try:
+            for element in driver.find_elements(by, selector):
+                if element.is_displayed():
+                    log.info(f"每日签到卡片定位成功，使用选择器: {selector}")
+                    return element
+        except Exception:
+            continue
+    return None
+
+
+def read_daily_card_status(card):
+    """从卡片徽章文案判定签到状态：done / claim / bind / unknown。
+
+    徽章文案：已完成（Status=2）、需绑定（未完成绑定）、去签到（可签到）。
+    """
+    text = (card.text or "").strip()
+    if any(keyword in text for keyword in DONE_KEYWORDS) or "已完成" in text:
+        return "done"
+    if "需绑定" in text:
+        return "bind"
+    if "去签到" in text:
+        return "claim"
+    return "unknown"
+
+
+def claim_daily_reward(driver, wait, logger_adapter, timeout, reward_label="500 积分"):
+    """在「每日签到」弹窗中选择奖励并提交。
+
+    流程（与前端 DailyCheckIn 组件一致）：
+      1. 等 .daily-check-in 弹窗可见，读标题：已签到 / 需绑定 / 选择今日奖励
+      2. 点选奖励按钮（默认「500 积分」，对应 reward="point"）
+      3. 点击后才提交；若触发腾讯验证码，由调用方负责识别
+    返回 (已提交?, 说明)。是否真正签到成功由 wait_daily_claimed 复核。
+    """
+    from selenium.webdriver.common.by import By
+    modules = import_selenium_modules()
+    EC = modules['EC']
+    WebDriverWait = modules['WebDriverWait']
+    TimeoutException = modules['TimeoutException']
+
+    try:
+        modal = WebDriverWait(driver, min(timeout, 15)).until(
+            EC.visibility_of_element_located((By.CSS_SELECTOR, ".daily-check-in")))
+    except TimeoutException:
+        return False, "点开卡片后未出现「每日签到」弹窗"
+
+    title = ""
+    try:
+        title = (modal.find_element(By.CSS_SELECTOR, ".daily-check-in__title").text or "").strip()
+    except Exception:
+        pass
+    logger_adapter.info(f"签到弹窗标题: [{title}]")
+
+    if "已签到" in title:
+        return True, "弹窗显示今日已签到"
+    if "绑定" in title:
+        return False, "签到前需完成账号绑定"
+
+    reward_btn = None
+    try:
+        buttons = modal.find_elements(By.CSS_SELECTOR, "button.daily-check-in__reward")
+    except Exception:
+        buttons = []
+    for button in buttons:
+        try:
+            if button.is_displayed() and reward_label and reward_label in (button.text or ""):
+                reward_btn = button
+                break
+        except Exception:
+            continue
+    if reward_btn is None:
+        for button in buttons:
+            try:
+                if button.is_displayed():
+                    reward_btn = button
+                    break
+            except Exception:
+                continue
+    if reward_btn is None:
+        return False, "弹窗中没有可选的签到奖励按钮"
+
+    reward_text = (reward_btn.text or "").strip().replace("\n", " ")
+    logger_adapter.info(f"选择签到奖励: [{reward_text}]")
+    try:
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", reward_btn)
+        time.sleep(0.3)
+    except Exception:
+        pass
+    try:
+        reward_btn.click()
+    except Exception:
+        try:
+            driver.execute_script("arguments[0].click();", reward_btn)
+        except Exception as click_error:
+            return False, f"点击奖励按钮失败: {type(click_error).__name__}"
+    return True, f"已点击奖励 [{reward_text}]"
+
+
+def wait_daily_claimed(driver, timeout=25):
+    """提交后复核签到是否真的生效。
+
+    判定依据（任一成立即视为成功）：
+      · 弹窗状态文案出现「已领取」（前端在 submitTask 成功后才设置）
+      · 弹窗标题变为「今日已签到」
+      · 任务卡片徽章变为「已完成」
+    三个信号都来自服务端返回后的界面刷新，因此不会再出现「点了就当成功」。
+    """
+    from selenium.webdriver.common.by import By
+    deadline = time.time() + timeout
+    last_reason = "未见任何生效信号"
+    while time.time() < deadline:
+        try:
+            for element in driver.find_elements(By.CSS_SELECTOR, ".daily-check-in__status"):
+                text = (element.text or "").strip()
+                if "已领取" in text:
+                    return True, f"弹窗状态: [{text}]"
+            for element in driver.find_elements(By.CSS_SELECTOR, ".daily-check-in__title"):
+                text = (element.text or "").strip()
+                if "已签到" in text:
+                    return True, f"弹窗标题: [{text}]"
+            card = find_daily_checkin_card(driver)
+            if card is not None and read_daily_card_status(card) == "done":
+                return True, "任务卡片显示已完成"
+            if card is not None:
+                last_reason = f"卡片文案: [{(card.text or '').strip()[:40]}]"
+        except Exception as verify_error:
+            last_reason = f"复核异常: {type(verify_error).__name__}"
+        time.sleep(1)
+    return False, last_reason
+
+
 def find_login_button(driver):
     """多策略定位登录按钮。
 
@@ -822,42 +976,72 @@ def run_checkin(account_user=None, account_pwd=None):
         dismiss_modal_confirm(driver, timeout)
         dismiss_modal_confirm(driver, timeout)
         
-        earn = find_earn_element(driver)
-        if earn is None:
-            logger_adapter.error(f"未定位到签到按钮，当前 URL: {driver.current_url}")
+        # 雨云 2026-12 改版：真正的签到入口是「每日签到」任务卡片（button），
+        # 点开后必须在弹窗里二选一（500 积分 / 抽奖券）才算提交。
+        card = find_daily_checkin_card(driver)
+        if card is None:
+            logger_adapter.error(f"未定位到「每日签到」卡片，当前 URL: {driver.current_url}")
             dump_page_hints(driver)
             return {
-                'status': False, 'msg': '未找到签到按钮（页面结构可能已更新）', 'points': 0,
-                'username': masked_user,
-                'retries': retry_stats['count']
-            }
-        btn_text = (earn.text or "").strip()
-        kind = classify_checkin_button(btn_text)
-        logger_adapter.info(f"签到按钮文字: [{btn_text}] -> 判定: {kind}")
-
-        # 无法判断状态时不得当作已签到成功（原实现会把空文本/未知文案一律判为已签到）
-        if kind in ("empty", "unknown"):
-            logger_adapter.error(f"签到按钮文案无法识别（{kind}），不判定为成功")
-            dump_page_hints(driver)
-            return {
-                'status': False,
-                'msg': '签到按钮文本为空' if kind == "empty" else '签到按钮文案无法识别',
-                'points': 0,
+                'status': False, 'msg': '未找到每日签到卡片（页面结构可能已更新）', 'points': 0,
                 'username': masked_user,
                 'retries': retry_stats['count']
             }
 
-        if kind == "done":
-            logger_adapter.info(f"今日已签到（按钮显示: {btn_text}）")
+        card_status = read_daily_card_status(card)
+        card_text = (card.text or "").strip().replace("\n", " ")
+        logger_adapter.info(f"每日签到卡片: [{card_text[:60]}] -> 判定: {card_status}")
+
+        if card_status == "unknown":
+            logger_adapter.error("每日签到卡片文案无法识别，不判定为成功")
+            dump_page_hints(driver)
+            return {
+                'status': False, 'msg': '每日签到卡片文案无法识别', 'points': 0,
+                'username': masked_user,
+                'retries': retry_stats['count']
+            }
+
+        if card_status == "bind":
+            logger_adapter.error("签到前需完成账号绑定，无法签到")
+            return {
+                'status': False, 'msg': '签到前需完成账号绑定', 'points': 0,
+                'username': masked_user,
+                'retries': retry_stats['count']
+            }
+
+        if card_status == "done":
+            logger_adapter.info("今日已签到（卡片显示已完成），跳过点击")
+            claimed = True
+            claim_reason = "卡片显示已完成"
         else:
             points_before = read_points(driver)
-            logger_adapter.info("点击领取奖励")
-            earn.click()
+            logger_adapter.info("点击「每日签到」卡片，打开签到弹窗")
+            try:
+                driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", card)
+                time.sleep(0.3)
+            except Exception:
+                pass
+            try:
+                card.click()
+            except Exception:
+                driver.execute_script("arguments[0].click();", card)
+
+            submitted, claim_reason = claim_daily_reward(driver, wait, logger_adapter, timeout)
+            if not submitted:
+                logger_adapter.error(f"签到提交失败: {claim_reason}")
+                return {
+                    'status': False, 'msg': claim_reason[:60], 'points': 0,
+                    'username': masked_user,
+                    'retries': retry_stats['count']
+                }
+
+            # 提交后若弹出腾讯验证码，先过验证码
             state = wait_captcha_or_modal(driver, timeout)
             if state == "captcha":
                 logger_adapter.info("处理验证码")
                 try:
-                    captcha_iframe = wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, "iframe[id^='tcaptcha_iframe']")))
+                    captcha_iframe = wait.until(
+                        EC.visibility_of_element_located((By.CSS_SELECTOR, "iframe[id^='tcaptcha_iframe']")))
                     driver.switch_to.frame(captcha_iframe)
                     process_captcha(driver, wait)
                 finally:
@@ -866,46 +1050,26 @@ def run_checkin(account_user=None, account_pwd=None):
             else:
                 logger_adapter.info("未触发验证码")
 
-            # 点击后必须确认签到真的生效（按钮文案变为已完成，或积分增加）。
-            # 原实现点击后无论是否生效都返回成功，会掩盖按钮被遮挡、点击无效等问题。
-            verified = False
-            verify_reason = ""
-            for _ in range(3):
-                time.sleep(2)
-                try:
-                    earn_after = find_earn_element(driver)
-                    text_after = (earn_after.text or "").strip() if earn_after else ""
-                    if classify_checkin_button(text_after) == "done":
-                        verified = True
-                        verify_reason = f"按钮文案变为 [{text_after}]"
-                        break
-                    points_after = read_points(driver)
-                    if (points_before is not None and points_after is not None
-                            and points_after > points_before):
-                        verified = True
-                        verify_reason = f"积分 {points_before} -> {points_after}"
-                        break
-                    verify_reason = f"按钮文案 [{text_after}]，积分 {points_before} -> {points_after}"
-                except Exception as verify_error:
-                    verify_reason = f"校验异常: {type(verify_error).__name__}"
+            # 必须复核真实生效，不做「点了就算成功」
+            claimed, verify_reason = wait_daily_claimed(driver, timeout=25)
+            if not claimed:
+                points_after = read_points(driver)
+                if (points_before is not None and points_after is not None
+                        and points_after > points_before):
+                    claimed = True
+                    verify_reason = f"积分 {points_before} -> {points_after}"
+                else:
+                    logger_adapter.error(
+                        f"点击后未能确认签到生效（{verify_reason}，积分 {points_before} -> {points_after}）")
+                    return {
+                        'status': False, 'msg': f'未确认签到生效: {verify_reason}'[:60], 'points': 0,
+                        'username': masked_user,
+                        'retries': retry_stats['count']
+                    }
+            claim_reason = verify_reason
 
-            if not verified:
-                # 无法确认存在两种可能：① 今日已签到过（雨云按钮文案不随领取状态变化，
-                # 始终显示「领取奖励」，再次点击积分也不会增加）；② 点击确实无效。
-                # 二者无法区分。若判为失败，会导致每天第二次及以后的所有运行全部报失败，
-                # 因此保守按「已执行点击」处理并记录警告，日志保留以便排查。
-                logger_adapter.warning(
-                    f"点击后未能确认签到生效（{verify_reason}），可能今日已签到过；按已点击处理")
-            else:
-                logger_adapter.info(f"签到已确认生效（{verify_reason}）")
+        logger_adapter.info(f"签到已确认: {claim_reason}")
 
-        # 积分为展示信息且 XPath 为绝对路径，读取失败不影响签到结论
-        current_points = read_points(driver)
-        if current_points is None:
-            current_points = 0
-            logger_adapter.warning("读取积分失败（不影响签到结论）")
-        else:
-            logger_adapter.info(f"当前剩余积分: {current_points} | 约为 {current_points / 2000:.2f} 元")
         logger_adapter.info("签到任务执行成功！")
         return {
             'status': True,
