@@ -295,6 +295,11 @@ def init_selenium(account_id: str, proxy: str = None):
         ops.add_experimental_option("detach", True)
     
     ops.add_argument("--window-size=1920,1080")
+
+    if os.getenv("RAINYUN_TRACE") == "1":
+        # 排障用：抓取浏览器控制台与网络事件（含 cap.rainyun.cn 的响应状态）
+        ops.set_capability("goog:loggingPrefs", {"browser": "ALL", "performance": "ALL"})
+        ops.add_argument("--enable-logging")
     
     driver = None
     if linux:
@@ -630,6 +635,129 @@ def wait_daily_claimed(driver, timeout=25):
     return False, reason
 
 
+def visible_cap_widget(driver):
+    """返回可见的 Cap.js 人机验证组件（雨云 2026-12 起启用的点击式验证）。"""
+    from selenium.webdriver.common.by import By
+    try:
+        widgets = driver.find_elements(By.CSS_SELECTOR, "cap-widget")
+    except Exception:
+        return None
+    for widget in widgets:
+        try:
+            if widget.is_displayed():
+                return widget
+        except Exception:
+            continue
+    return None
+
+
+def solve_cap_widget(driver, logger_adapter, timeout=25):
+    """点击 Cap.js 验证组件，等待服务端签发 cap-token。
+
+    雨云改版后不再使用腾讯 TCaptcha iframe，而是 cap.rainyun.cn 的点击式验证：
+    组件初始文案「点击验证」，点一下后在本地解 PoW 并向 cap.rainyun.cn/challenge
+    换取 token，成功后组件消失、隐藏域 cap-token 被填值。
+    注意：capd 会按 User-Agent 拦截，HeadlessChrome 会直接返回 403 Blocked，
+    因此浏览器必须使用桌面 UA（init_selenium 已随机化 UA）。
+    """
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.common.action_chains import ActionChains
+
+    deadline = time.time() + timeout
+    clicked = False
+    while time.time() < deadline:
+        try:
+            token = driver.execute_script(
+                "return (document.querySelector('input[name=cap-token]') || {}).value || ''")
+        except Exception:
+            token = ""
+        if token:
+            return True, f"已获取验证 token（{len(token)} 字符）"
+        widget = visible_cap_widget(driver)
+        if os.getenv("RAINYUN_TRACE") == "1":
+            try:
+                dialogs = [d for d in driver.find_elements(By.CSS_SELECTOR, ".cap-captcha-dialog") if d.is_displayed()]
+            except Exception:
+                dialogs = []
+            try:
+                import json as _j
+                tasks_req = []
+                for entry in driver.get_log("performance"):
+                    try:
+                        msg = _j.loads(entry["message"])["message"]
+                    except Exception:
+                        continue
+                    if msg.get("method") == "Network.responseReceived":
+                        url = msg["params"]["response"]["url"]
+                        if "reward/tasks" in url:
+                            body_txt = ""
+                            try:
+                                body_txt = driver.execute_cdp_cmd(
+                                    "Network.getResponseBody",
+                                    {"requestId": msg["params"]["requestId"]}).get("body", "")[:160]
+                            except Exception:
+                                body_txt = "(body 不可读)"
+                            tasks_req.append(
+                                f'{msg["params"]["response"]["status"]} {body_txt}')
+                tasks_req = tasks_req[-3:]
+            except Exception:
+                tasks_req = []
+            try:
+                caps = driver.execute_script(
+                    "return performance.getEntriesByType('resource')"
+                    ".filter(e => e.name.indexOf('cap.rainyun.cn') >= 0)"
+                    ".map(e => e.name.split('/').slice(-2).join('/') + ':' + (e.responseStatus || 0) + ':' + Math.round(e.duration))")
+            except Exception:
+                caps = []
+            try:
+                severe = [e["message"][:90] for e in driver.get_log("browser")
+                          if e["level"] == "SEVERE"][-3:]
+            except Exception:
+                severe = []
+            try:
+                import json as _json
+                fails = []
+                for entry in driver.get_log("performance"):
+                    try:
+                        msg = _json.loads(entry["message"])["message"]
+                    except Exception:
+                        continue
+                    if msg.get("method") == "Network.loadingFailed":
+                        url = (msg["params"].get("url") or "")
+                        fails.append(f'{url[-40:]}:{msg["params"].get("errorText")}')
+                fails = [f for f in fails if "cap" in f][-3:]
+            except Exception:
+                fails = []
+            logger_adapter.info(
+                f"[trace] widget={'有:' + (widget.text or '').replace(chr(10), ' ')[:24] if widget is not None else '无'} "
+                f"token={len(token)} dialog={len(dialogs)} clicked={clicked} "
+                f"cap={caps[-4:]} tasks={tasks_req} fails={fails} console={severe}")
+        if widget is None:
+            if clicked:
+                return True, "人机验证组件已消失"
+            time.sleep(0.5)
+            continue
+        if not clicked:
+            try:
+                # W3C 规范下 move_to_element_with_offset 的偏移量以元素中心为原点，
+                # 因此直接用 move_to_element 点击正中，避免点偏到组件外面。
+                ActionChains(driver).move_to_element(widget).click().perform()
+                logger_adapter.info("已点击人机验证组件（中心）")
+            except Exception:
+                try:
+                    widget.click()
+                    logger_adapter.info("已点击人机验证组件")
+                except Exception:
+                    try:
+                        driver.execute_script("arguments[0].click();", widget)
+                        logger_adapter.info("已用 JS 点击人机验证组件")
+                    except Exception as click_error:
+                        return False, f"点击人机验证失败: {type(click_error).__name__}"
+            clicked = True
+        time.sleep(0.5)
+    return False, "人机验证未通过"
+
+
 def confirm_daily_claim(driver, wait, logger_adapter, timeout=60, max_captcha=3):
     """提交后等待结果，期间如弹验证码则自动识别。
 
@@ -640,11 +768,25 @@ def confirm_daily_claim(driver, wait, logger_adapter, timeout=60, max_captcha=3)
     """
     deadline = time.time() + timeout
     captcha_solved = 0
+    cap_solved = 0
     reason = "未见任何生效信号"
     while time.time() < deadline:
         ok, reason = detect_daily_claimed(driver)
         if ok:
             return True, reason
+        cap = visible_cap_widget(driver)
+        if cap is not None:
+            if cap_solved >= max_captcha:
+                return False, f"人机验证 {cap_solved} 次仍未通过"
+            cap_solved += 1
+            logger_adapter.info(f"检测到点击式人机验证（第 {cap_solved} 次）")
+            ok, cap_reason = solve_cap_widget(driver, logger_adapter)
+            logger_adapter.info(f"人机验证结果: {cap_reason}")
+            if not ok:
+                return False, cap_reason
+            time.sleep(1)
+            continue
+
         frame = visible_captcha_iframe(driver)
         if frame is not None:
             if captcha_solved >= max_captcha:
