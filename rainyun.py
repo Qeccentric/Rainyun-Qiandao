@@ -478,7 +478,7 @@ def find_daily_checkin_card(driver):
         try:
             for element in driver.find_elements(by, selector):
                 if element.is_displayed():
-                    log.info(f"每日签到卡片定位成功，使用选择器: {selector}")
+                    log.debug(f"每日签到卡片定位成功，使用选择器: {selector}")
                     return element
         except Exception:
             continue
@@ -573,37 +573,94 @@ def claim_daily_reward(driver, wait, logger_adapter, timeout, reward_label="500 
     return True, f"已点击奖励 [{reward_text}]"
 
 
-def wait_daily_claimed(driver, timeout=25):
-    """提交后复核签到是否真的生效。
+def visible_captcha_iframe(driver):
+    """返回当前可见的腾讯验证码 iframe（没有则 None）。"""
+    from selenium.webdriver.common.by import By
+    try:
+        iframes = driver.find_elements(By.CSS_SELECTOR, "iframe[id^='tcaptcha_iframe']")
+    except Exception:
+        return None
+    for frame in iframes:
+        try:
+            size = frame.size or {}
+            if frame.is_displayed() and size.get("width", 0) > 0 and size.get("height", 0) > 0:
+                return frame
+        except Exception:
+            continue
+    return None
 
-    判定依据（任一成立即视为成功）：
-      · 弹窗状态文案出现「已领取」（前端在 submitTask 成功后才设置）
+
+def detect_daily_claimed(driver):
+    """单次探测签到是否生效，返回 (bool, 依据)。
+
+    只认服务端返回后的界面信号：
+      · 弹窗状态文案出现「已领取」
       · 弹窗标题变为「今日已签到」
       · 任务卡片徽章变为「已完成」
-    三个信号都来自服务端返回后的界面刷新，因此不会再出现「点了就当成功」。
     """
     from selenium.webdriver.common.by import By
-    deadline = time.time() + timeout
-    last_reason = "未见任何生效信号"
-    while time.time() < deadline:
-        try:
-            for element in driver.find_elements(By.CSS_SELECTOR, ".daily-check-in__status"):
-                text = (element.text or "").strip()
-                if "已领取" in text:
-                    return True, f"弹窗状态: [{text}]"
-            for element in driver.find_elements(By.CSS_SELECTOR, ".daily-check-in__title"):
-                text = (element.text or "").strip()
-                if "已签到" in text:
-                    return True, f"弹窗标题: [{text}]"
-            card = find_daily_checkin_card(driver)
-            if card is not None and read_daily_card_status(card) == "done":
+    try:
+        for element in driver.find_elements(By.CSS_SELECTOR, ".daily-check-in__status"):
+            text = (element.text or "").strip()
+            if "已领取" in text:
+                return True, f"弹窗状态: [{text}]"
+        for element in driver.find_elements(By.CSS_SELECTOR, ".daily-check-in__title"):
+            text = (element.text or "").strip()
+            if "已签到" in text:
+                return True, f"弹窗标题: [{text}]"
+        card = find_daily_checkin_card(driver)
+        if card is not None:
+            if read_daily_card_status(card) == "done":
                 return True, "任务卡片显示已完成"
-            if card is not None:
-                last_reason = f"卡片文案: [{(card.text or '').strip()[:40]}]"
-        except Exception as verify_error:
-            last_reason = f"复核异常: {type(verify_error).__name__}"
+            return False, f"卡片文案: [{(card.text or '').strip()[:40]}]"
+        return False, "页面未找到任务卡片"
+    except Exception as verify_error:
+        return False, f"复核异常: {type(verify_error).__name__}"
+
+
+def wait_daily_claimed(driver, timeout=25):
+    """轮询 detect_daily_claimed，直到成功或超时。"""
+    deadline = time.time() + timeout
+    reason = "未见任何生效信号"
+    while time.time() < deadline:
+        ok, reason = detect_daily_claimed(driver)
+        if ok:
+            return True, reason
         time.sleep(1)
-    return False, last_reason
+    return False, reason
+
+
+def confirm_daily_claim(driver, wait, logger_adapter, timeout=60, max_captcha=3):
+    """提交后等待结果，期间如弹验证码则自动识别。
+
+    2026-12-12 实测：点击奖励按钮后验证码往往滞后数秒才加载，
+    固定 8 秒的检测窗口会错过它，导致「未触发验证码」并最终超时失败。
+    这里改为统一循环：同时观察「已领取信号」和「验证码 iframe」，
+    谁先出现就处理谁，最多识别 max_captcha 次。
+    """
+    deadline = time.time() + timeout
+    captcha_solved = 0
+    reason = "未见任何生效信号"
+    while time.time() < deadline:
+        ok, reason = detect_daily_claimed(driver)
+        if ok:
+            return True, reason
+        frame = visible_captcha_iframe(driver)
+        if frame is not None:
+            if captcha_solved >= max_captcha:
+                return False, f"验证码识别 {captcha_solved} 次仍未通过"
+            captcha_solved += 1
+            logger_adapter.info(f"检测到验证码（第 {captcha_solved} 次），开始识别")
+            try:
+                driver.switch_to.frame(frame)
+                process_captcha(driver, wait)
+            finally:
+                driver.switch_to.default_content()
+                driver.implicitly_wait(5)
+            time.sleep(2)
+            continue
+        time.sleep(0.5)
+    return False, reason
 
 
 def find_login_button(driver):
@@ -1035,23 +1092,9 @@ def run_checkin(account_user=None, account_pwd=None):
                     'retries': retry_stats['count']
                 }
 
-            # 提交后若弹出腾讯验证码，先过验证码
-            state = wait_captcha_or_modal(driver, timeout)
-            if state == "captcha":
-                logger_adapter.info("处理验证码")
-                try:
-                    captcha_iframe = wait.until(
-                        EC.visibility_of_element_located((By.CSS_SELECTOR, "iframe[id^='tcaptcha_iframe']")))
-                    driver.switch_to.frame(captcha_iframe)
-                    process_captcha(driver, wait)
-                finally:
-                    driver.switch_to.default_content()
-                driver.implicitly_wait(5)
-            else:
-                logger_adapter.info("未触发验证码")
-
-            # 必须复核真实生效，不做「点了就算成功」
-            claimed, verify_reason = wait_daily_claimed(driver, timeout=25)
+            # 提交后统一等待结果：期间若弹验证码（往往滞后数秒）则自动识别，
+            # 直到出现「已领取 / 今日已签到 / 已完成」任一信号或超时。
+            claimed, verify_reason = confirm_daily_claim(driver, wait, logger_adapter, timeout=60)
             if not claimed:
                 points_after = read_points(driver)
                 if (points_before is not None and points_after is not None
